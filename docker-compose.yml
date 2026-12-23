@@ -1,0 +1,61 @@
+name: cloud-lab
+
+services:
+  db:
+    build:
+      context: ./db
+      dockerfile: Dockerfile
+    image: ${DOCKERHUB_USER:-local}/items-db:latest
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-appdb}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    # Порт 5432 намеренно не опубликован: БД доступна только внутри сети backend.
+
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    image: ${DOCKERHUB_USER:-local}/items-api:latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app_secret}@db:5432/${POSTGRES_DB:-appdb}
+      DB_CONNECT_ATTEMPTS: 30
+      DB_CONNECT_DELAY: 1
+    ports:
+      - "${API_PORT:-8080}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  db_data:
