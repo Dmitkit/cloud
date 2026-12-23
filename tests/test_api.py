@@ -9,16 +9,26 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
+import time
 import unittest
 import uuid
 from datetime import datetime
 from urllib import error, request
-from urllib.parse import urlsplit
 
 BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8080").rstrip("/")
+WAIT_SECONDS = int(os.getenv("WAIT_SECONDS", "90"))
+
+# Сразу после `docker compose up` соединение может ещё не установиться.
+TRANSIENT_ERRORS = (
+    error.URLError,
+    http.client.HTTPException,
+    ConnectionError,
+    TimeoutError,
+)
 
 
 def api_request(method: str, path: str, payload: dict | None = None):
@@ -48,15 +58,23 @@ def api_request(method: str, path: str, payload: dict | None = None):
 class ItemsApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        try:
-            status, body = api_request("GET", "/health")
-        except error.URLError as exc:
-            raise RuntimeError(
-                f"API недоступен по адресу {BASE_URL} ({exc.reason}). "
-                "Сначала выполните: docker compose up --build -d"
-            ) from exc
-        if status != 200:
-            raise RuntimeError(f"GET /health вернул HTTP {status}: {body}")
+        deadline = time.monotonic() + WAIT_SECONDS
+        last_problem = "нет ответа"
+
+        while time.monotonic() < deadline:
+            try:
+                status, body = api_request("GET", "/health")
+                if status == 200:
+                    return
+                last_problem = f"HTTP {status}: {body}"
+            except TRANSIENT_ERRORS as exc:
+                last_problem = str(exc) or exc.__class__.__name__
+            time.sleep(1)
+
+        raise RuntimeError(
+            f"API недоступен по адресу {BASE_URL} за {WAIT_SECONDS} с ({last_problem}). "
+            "Сначала выполните: docker compose up --build -d --wait"
+        )
 
     def test_01_health_reports_database_up(self) -> None:
         status, body = api_request("GET", "/health")
@@ -150,5 +168,5 @@ if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    print(f"Проверяем API: {BASE_URL}")
+    print(f"Проверяем API: {BASE_URL}", flush=True)
     unittest.main(verbosity=2)
